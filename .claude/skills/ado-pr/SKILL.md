@@ -11,8 +11,8 @@ argument-hint: [target-branch，預設 main]
 
 ADO 設定讀自 `~/Documents/ado-cli/.env`：
 - `ADO_PAT` — Personal Access Token（需有 **Code Read & Write** 權限）
-- `ADO_ORG` — 預設 `IQ-T`
-- `ADO_PROJECT` — 預設 `LINE-AI-News`
+- `ADO_ORG` — 必填，你的 Azure DevOps 組織名稱
+- `ADO_PROJECT` — 必填，你的專案名稱
 
 > ⚠️ **如果 API 回傳 401**：PAT 缺少 `Code (Read & write)` 權限。
 > 請至 https://dev.azure.com/<org>/_usersSettings/tokens → 選 token → Edit → Code 勾選 **Read & write** → Save。
@@ -83,8 +83,9 @@ for (const l of lines) {
   env[t.slice(0, idx).trim()] = t.slice(idx + 1).trim();
 }
 
-const org = env.ADO_ORG || 'IQ-T';
-const project = env.ADO_PROJECT || 'LINE-AI-News';
+const org = env.ADO_ORG;
+const project = env.ADO_PROJECT;
+if (!org || !project) throw new Error('請在 .env 設定 ADO_ORG 與 ADO_PROJECT');
 const auth = 'Basic ' + Buffer.from(':' + env.ADO_PAT).toString('base64');
 
 // 取得 repo ID

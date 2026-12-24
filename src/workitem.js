@@ -1,4 +1,9 @@
 const { request, patchWorkItem } = require("./api");
+const fs = require("fs");
+const { wiqlString, wiqlValue } = require("./wiql");
+const {
+  assertNoBareMentions, planImages, replaceImagePlaceholders, attachmentUrlWithName,
+} = require("./comment-body");
 
 function enc(ctx) { return encodeURIComponent(ctx.project); }
 
@@ -65,12 +70,12 @@ async function get(ctx, { id }) {
 }
 
 async function list(ctx, { iterationPath, state, type, assignedTo, tag }) {
-  const conditions = [`[System.TeamProject] = '${ctx.project}'`];
-  if (iterationPath) conditions.push(`[System.IterationPath] = '${iterationPath}'`);
-  if (state) conditions.push(`[System.State] = '${state}'`);
-  if (type) conditions.push(`[System.WorkItemType] = '${type}'`);
-  if (assignedTo) conditions.push(`[System.AssignedTo] = '${assignedTo}'`);
-  if (tag) conditions.push(`[System.Tags] CONTAINS '${tag.replace(/'/g, "''")}'`);
+  const conditions = [`[System.TeamProject] = ${wiqlString(ctx.project)}`];
+  if (iterationPath) conditions.push(`[System.IterationPath] = ${wiqlValue(iterationPath)}`);
+  if (state) conditions.push(`[System.State] = ${wiqlString(state)}`);
+  if (type) conditions.push(`[System.WorkItemType] = ${wiqlString(type)}`);
+  if (assignedTo) conditions.push(`[System.AssignedTo] = ${wiqlValue(assignedTo)}`);
+  if (tag) conditions.push(`[System.Tags] CONTAINS ${wiqlString(tag)}`);
 
   const wiql = `SELECT [System.Id] FROM WorkItems WHERE ${conditions.join(" AND ")} ORDER BY [System.Id] DESC`;
   return await queryWiql(ctx, wiql);
@@ -164,9 +169,41 @@ async function assign(ctx, { id, assignedTo }) {
 
 // Default to markdown: ADO otherwise treats comment text as HTML, so ** and - show up literally.
 async function addComment(ctx, { id, text, format = "markdown" }) {
+  assertNoBareMentions(text);
   const url = `${ctx.base}/${enc(ctx)}/_apis/wit/workItems/${id}/comments?format=${format}&api-version=7.1-preview.4`;
   const data = await request(ctx, url, { method: "POST", body: { text } });
   return { id: data.id, workItemId: data.workItemId, format: data.format, text: data.text };
+}
+
+async function uploadAttachment(ctx, { name, content }) {
+  const url = `${ctx.base}/${enc(ctx)}/_apis/wit/attachments?fileName=${encodeURIComponent(name)}&api-version=7.1`;
+  const data = await request(ctx, url, { method: "POST", body: content, contentType: "application/octet-stream" });
+  return { id: data.id, url: attachmentUrlWithName(data.url, name) };
+}
+
+/**
+ * Validate everything first (mentions, placeholders, files), then upload each
+ * image, swap {{img:<name>}} for <img>, and post. dryRun skips all network
+ * calls and returns the body with stand-in URLs.
+ */
+async function addCommentWithImages(ctx, { id, text, format = "html", images = [], width = 720, dryRun = false }) {
+  assertNoBareMentions(text);
+  const plan = planImages(text, images);
+  const files = plan.map((img) => ({ ...img, content: fs.readFileSync(img.path) }));
+
+  if (dryRun) {
+    const urls = Object.fromEntries(files.map((f) => [f.name, `dry-run://attachment/${encodeURIComponent(f.name)}`]));
+    return {
+      dryRun: true, workItemId: id, format,
+      files: files.map((f) => ({ path: f.path, name: f.name, bytes: f.content.length })),
+      body: replaceImagePlaceholders(text, urls, width),
+    };
+  }
+
+  const urls = {};
+  for (const f of files) urls[f.name] = (await uploadAttachment(ctx, f)).url;
+  const body = replaceImagePlaceholders(text, urls, width);
+  return { ...(await addComment(ctx, { id, text: body, format })), attachments: urls };
 }
 
 // ─── Delete ──────────────────────────────────────────────
@@ -233,5 +270,6 @@ async function createCard(ctx, { issueTitle, taskTitle, taskDescription, iterati
 
 module.exports = {
   createIssue, createTask, get, list, queryWiql, children,
-  update, close, assign, addComment, remove, linkCommit, createCard,
+  update, close, assign, addComment, addCommentWithImages, uploadAttachment,
+  remove, linkCommit, createCard,
 };
